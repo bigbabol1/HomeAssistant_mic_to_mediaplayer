@@ -12,7 +12,7 @@ import os
 from typing import Any
 from urllib.parse import urlparse
 
-from homeassistant.components import tts
+from homeassistant.components import ffmpeg, tts
 from homeassistant.components.assist_pipeline import PipelineEvent, PipelineEventType
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
@@ -53,6 +53,9 @@ _WATCH_LIMIT_S = 120.0
 # Sonos announcements only accept these (HA's sonos/media_player.py); other
 # formats fail silently, and satellites commonly ask the pipeline for FLAC.
 _SONOS_ANNOUNCE_FORMATS = frozenset({OUTPUT_FORMAT_MP3, OUTPUT_FORMAT_WAV})
+# To measure a reply it is decoded to raw PCM at this rate, 16 bit mono.
+_MEASURE_RATE = 8000
+_MEASURE_LIMIT_S = 30.0
 
 
 def _satellite_node_stem(entity_id: str) -> str:
@@ -625,6 +628,10 @@ class PipelineInterceptor:
         signalled ~5 s after the audio stopped (measured 2026-10-28), and
         once into the next question's run.
         """
+        length_task: asyncio.Task | None = None
+        if self._is_sonos:
+            length_task = self.hass.async_create_task(self._reply_length(tts_url))
+
         # Make URL absolute if it's a relative path
         if tts_url.startswith("/"):
             try:
@@ -674,10 +681,16 @@ class PipelineInterceptor:
                 _LOGGER.exception(
                     "Failed to play TTS on %s", self._media_player_entity_id
                 )
+                if length_task is not None:
+                    length_task.cancel()
                 if self._run_seq == run_seq:
                     self._signal_tts_finished()
                 return
-            if loop.time() - started < _BLOCKED_THROUGH_S:
+            call_took = loop.time() - started
+            length = await length_task if length_task is not None else None
+            if length is not None:
+                await self._wait_out_sonos_clip(length, music)
+            elif call_took < _BLOCKED_THROUGH_S:
                 # The call only queued the audio: watch the player play it.
                 await self._wait_for_media_player_idle()
             elif not music:
@@ -704,6 +717,63 @@ class PipelineInterceptor:
                 await self._call_esphome_service("end_persistent")
         elif continue_flag:
             await self._call_esphome_service("start_follow_up")
+
+    async def _reply_length(self, tts_url: str) -> float | None:
+        """Return how long the reply is in seconds, or None if unknown.
+
+        The audio is decoded rather than read from its header: Home Assistant
+        converts through a pipe, so its MP3 has a variable bitrate and no
+        frame count, and its WAV has no size.
+        """
+        process = None
+        try:
+            async with asyncio.timeout(_MEASURE_LIMIT_S):
+                token = urlparse(tts_url).path.rsplit("/", 1)[-1]
+                stream = tts.async_get_stream(self.hass, token)
+                if stream is None:
+                    raise LookupError("the TTS stream is gone")
+                audio = b"".join(
+                    [chunk async for chunk in stream.async_stream_result()]
+                )
+                process = await asyncio.create_subprocess_exec(
+                    ffmpeg.get_ffmpeg_manager(self.hass).binary,
+                    *("-hide_banner", "-loglevel", "error", "-i", "pipe:0"),
+                    *("-f", "s16le", "-ac", "1", "-ar", str(_MEASURE_RATE), "pipe:1"),
+                    stdin=asyncio.subprocess.PIPE,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                )
+                pcm, stderr = await process.communicate(audio)
+            if not pcm:
+                raise ValueError(stderr.decode(errors="replace").strip() or "no audio")
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.debug(
+                "Could not measure the reply for %s, watching its state instead: %r",
+                self._media_player_entity_id,
+                err,
+            )
+            return None
+        finally:
+            if process is not None and process.returncode is None:
+                process.kill()
+        return len(pcm) / (2 * _MEASURE_RATE)
+
+    async def _wait_out_sonos_clip(self, length: float, was_playing: bool) -> None:
+        """Wait until a Sonos announcement of ``length`` seconds has ended.
+
+        Sonos plays an announcement over whatever is on, and the player's
+        state never shows it: it stays "playing" on the TV input, even with
+        the TV off, and stays "paused" or "idle" otherwise. Only the length
+        of the reply tells when it ends.
+        """
+        _LOGGER.debug(
+            "The reply on %s lasts %.1fs", self._media_player_entity_id, length
+        )
+        await asyncio.sleep(length + _STABLE_IDLE_S)
+        # Older speakers have no announcements; Home Assistant then plays the
+        # reply as normal media, which the state does show.
+        if not was_playing and self._player_busy():
+            await self._wait_for_media_player_idle()
 
     async def async_play_announcement(
         self,

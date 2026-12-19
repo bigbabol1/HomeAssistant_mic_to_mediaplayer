@@ -32,7 +32,8 @@ def _module(name: str, **attrs) -> MagicMock:
 
 tts = _module("homeassistant.components.tts", ATTR_PREFERRED_FORMAT="preferred_format")
 _module("homeassistant")
-_module("homeassistant.components", tts=tts)
+ffmpeg = _module("homeassistant.components.ffmpeg")
+_module("homeassistant.components", ffmpeg=ffmpeg, tts=tts)
 _module(
     "homeassistant.components.assist_pipeline",
     PipelineEvent=object,
