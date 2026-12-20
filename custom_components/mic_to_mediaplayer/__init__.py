@@ -15,6 +15,7 @@ from homeassistant.core import HomeAssistant, ServiceCall, callback
 from homeassistant.helpers import config_validation as cv
 
 from .const import (
+    CONF_DUCKING,
     CONF_MEDIA_PLAYER,
     CONF_OUTPUT_FORMAT,
     CONF_PIPELINE_ID,
@@ -100,7 +101,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     output_format = settings.get(CONF_OUTPUT_FORMAT, OUTPUT_FORMAT_AUTO)
 
     interceptor = PipelineInterceptor(
-        hass, satellite_entity_id, media_player_entity_id, pipeline_id, output_format
+        hass,
+        satellite_entity_id,
+        media_player_entity_id,
+        pipeline_id,
+        output_format,
+        ducking=settings.get(CONF_DUCKING, 0),
     )
     hass.data[DOMAIN][entry.entry_id] = interceptor
 

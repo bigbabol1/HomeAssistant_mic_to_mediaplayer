@@ -13,6 +13,7 @@ from homeassistant.data_entry_flow import FlowResult
 from homeassistant.helpers import selector
 
 from .const import (
+    CONF_DUCKING,
     CONF_MEDIA_PLAYER,
     CONF_OUTPUT_FORMAT,
     CONF_PIPELINE_ID,
@@ -164,6 +165,17 @@ class MicToMediaPlayerOptionsFlow(OptionsFlow):
                         options=OUTPUT_FORMATS,
                         mode=selector.SelectSelectorMode.DROPDOWN,
                         translation_key=CONF_OUTPUT_FORMAT,
+                    )
+                ),
+                vol.Optional(
+                    CONF_DUCKING, default=current.get(CONF_DUCKING, 0)
+                ): selector.NumberSelector(
+                    selector.NumberSelectorConfig(
+                        min=0,
+                        max=90,
+                        step=5,
+                        unit_of_measurement="%",
+                        mode=selector.NumberSelectorMode.SLIDER,
                     )
                 ),
             }

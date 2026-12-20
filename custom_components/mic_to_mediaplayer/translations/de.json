@@ -28,10 +28,12 @@
           "satellite_entity_id": "Assist Satellite (Mikrofon-Quelle)",
           "media_player_entity_id": "Media Player (TTS-Ausgabe)",
           "pipeline_id": "Sprachassistent / Pipeline",
-          "output_format": "Audioformat für den Media Player"
+          "output_format": "Audioformat für den Media Player",
+          "ducking": "Media Player beim Sprechen leiser stellen"
         },
         "data_description": {
-          "output_format": "Auto wandelt nur um, wo es nötig ist: Antworten an einen Sonos-Lautsprecher werden zu MP3, weil Sonos-Durchsagen kein FLAC abspielen. Eine umgewandelte Antwort wird ein zweites Mal synthetisiert, was ein kostenpflichtiger TTS-Dienst doppelt berechnet."
+          "output_format": "Auto wandelt nur um, wo es nötig ist: Antworten an einen Sonos-Lautsprecher werden zu MP3, weil Sonos-Durchsagen kein FLAC abspielen. Eine umgewandelte Antwort wird ein zweites Mal synthetisiert, was ein kostenpflichtiger TTS-Dienst doppelt berechnet.",
+          "ducking": "Stellt Musik oder TV ab dem Wake Word um diesen Anteil leiser, damit deine Stimme besser erkannt wird. 0 % schaltet es aus. Sonos bleibt leise, bis die Antwort zu Ende ist; andere Player bekommen ihre Lautstärke kurz davor zurück."
         }
       }
     }

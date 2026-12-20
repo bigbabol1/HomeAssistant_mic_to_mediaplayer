@@ -31,6 +31,7 @@ from .const import (
     STATE_PROCESSING,
     STATE_RESPONDING,
 )
+from .ducking import Ducker, async_get_ducker
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -56,6 +57,9 @@ _SONOS_ANNOUNCE_FORMATS = frozenset({OUTPUT_FORMAT_MP3, OUTPUT_FORMAT_WAV})
 # To measure a reply it is decoded to raw PCM at this rate, 16 bit mono.
 _MEASURE_RATE = 8000
 _MEASURE_LIMIT_S = 30.0
+# After a question the player stays turned down this long for the mic to
+# re-open, which takes a satellite up to about 3 s.
+_FOLLOW_UP_S = 6.0
 
 
 def _satellite_node_stem(entity_id: str) -> str:
@@ -89,6 +93,7 @@ class PipelineInterceptor:
         media_player_entity_id: str,
         pipeline_id: str | None = None,
         output_format: str = OUTPUT_FORMAT_AUTO,
+        ducking: float = 0,
     ) -> None:
         """Initialize the interceptor."""
         self.hass = hass
@@ -115,6 +120,13 @@ class PipelineInterceptor:
         # Counts pipeline runs, so a reply that ends after the next run has
         # started does not signal into that run.
         self._run_seq: int = 0
+        # Turns the player down during a run, None when that is switched off.
+        self._ducking = ducking / 100
+        self._ducker: Ducker | None = (
+            async_get_ducker(hass, media_player_entity_id) if ducking else None
+        )
+        # The last run whose reply is played, which then ends the ducking.
+        self._reply_run: int | None = None
 
     # -- Public properties --
 
@@ -291,6 +303,11 @@ class PipelineInterceptor:
         self._active = False
         self._state_listeners.clear()
 
+        if self._ducker is not None:
+            await self._ducker.async_release_all(
+                token for token in self._ducker.holds if token[0] is self
+            )
+
     # -- Entity lookup --
 
     def _find_satellite_entity(self) -> Any:
@@ -454,6 +471,13 @@ class PipelineInterceptor:
         """Extract data from pipeline events and trigger TTS playback."""
         event_type = event.type
         data = event.data or {}
+        # RUN_START still has the last run's number, and by RUN_END the claim
+        # may already be running out on purpose.
+        if self._ducker is not None and event_type not in (
+            PipelineEventType.RUN_START,
+            PipelineEventType.RUN_END,
+        ):
+            self._ducker.extend(self._duck_token())
 
         if event_type == PipelineEventType.RUN_START:
             self._run_seq += 1
@@ -461,6 +485,10 @@ class PipelineInterceptor:
 
         elif event_type == PipelineEventType.STT_START:
             self._set_state(STATE_LISTENING)
+            # Not at RUN_START: a satellite whose wake word is detected in
+            # Home Assistant has a run open all the time.
+            if self._ducker is not None:
+                self._ducker.hold(self._duck_token(), self._ducking)
 
         elif event_type == PipelineEventType.STT_END:
             self._set_state(STATE_PROCESSING)
@@ -468,6 +496,8 @@ class PipelineInterceptor:
             self._last_text = stt_output.get("text")
             if self._last_text:
                 _LOGGER.debug("Recognized: %s", self._last_text)
+                if self._ducker is not None:
+                    self._ducker.heard(self._last_text)
 
         elif event_type == PipelineEventType.INTENT_END:
             intent_output = data.get("intent_output", {})
@@ -499,6 +529,7 @@ class PipelineInterceptor:
                     _LOGGER.debug(
                         "Alexa TTS via notify: %s", self._last_response
                     )
+                    self._reply_run = self._run_seq
                     self.hass.async_create_task(
                         self._speak_tts_via_alexa(self._last_response)
                     )
@@ -512,6 +543,7 @@ class PipelineInterceptor:
                     # playback, it could already be the next run's.
                     continue_flag = self._continue_conversation
                     self._continue_conversation = False
+                    self._reply_run = self._run_seq
                     self.hass.async_create_task(
                         self._play_tts_on_media_player(
                             tts_url, self._run_seq, continue_flag
@@ -520,6 +552,9 @@ class PipelineInterceptor:
 
         elif event_type == PipelineEventType.RUN_END:
             self._set_state(STATE_IDLE)
+            # Also reached after an error or a cancelled run.
+            if self._ducker is not None and self._reply_run != self._run_seq:
+                self._ducker.release(self._duck_token())
 
         elif event_type == PipelineEventType.ERROR:
             # The satellite is named because a duplicate wake-up does not say
@@ -531,6 +566,10 @@ class PipelineInterceptor:
                 data.get("message", ""),
             )
             self._set_state(STATE_ERROR)
+
+    def _duck_token(self, run_seq: int | None = None) -> tuple[Any, int]:
+        """Return what identifies a run's claim on a quiet player."""
+        return (self, self._run_seq if run_seq is None else run_seq)
 
     # -- TTS playback --
 
@@ -593,6 +632,8 @@ class PipelineInterceptor:
             self._media_player_entity_id,
             message,
         )
+        if self._ducker is not None:
+            await self._ducker.async_make_way(self._duck_token(self._reply_run))
 
         try:
             await self.hass.services.async_call(
@@ -610,8 +651,23 @@ class PipelineInterceptor:
                 "Failed to speak TTS on Alexa %s",
                 self._media_player_entity_id,
             )
+        finally:
+            if self._ducker is not None:
+                self._ducker.reply_handed_over()
 
     async def _play_tts_on_media_player(
+        self, tts_url: str, run_seq: int, continue_flag: bool
+    ) -> None:
+        """Play a reply and end the ducking of its run."""
+        try:
+            await self._play_and_wait(tts_url, run_seq, continue_flag)
+        finally:
+            if self._ducker is not None:
+                self._ducker.release(
+                    self._duck_token(run_seq), _FOLLOW_UP_S if continue_flag else 0
+                )
+
+    async def _play_and_wait(
         self, tts_url: str, run_seq: int, continue_flag: bool
     ) -> None:
         """Play TTS audio on the configured media player.
@@ -648,6 +704,23 @@ class PipelineInterceptor:
             tts_url,
         )
 
+        play_data: dict[str, Any] = {
+            "entity_id": self._media_player_entity_id,
+            "media_content_id": tts_url,
+            "media_content_type": "music",
+            "announce": True,
+        }
+        if self._ducker is not None:
+            if self._is_sonos:
+                # Plays over the music with a volume of its own, so the music
+                # stays down until the reply has ended.
+                volume = self._ducker.reply_volume
+                if volume is not None:
+                    play_data["extra"] = {"volume": round(volume * 100)}
+            else:
+                # Other players have one volume, for the reply too.
+                await self._ducker.async_make_way(self._duck_token(run_seq))
+
         loop = asyncio.get_running_loop()
         started = loop.time()
         # Already playing (music in the room): the state cannot show when
@@ -657,15 +730,12 @@ class PipelineInterceptor:
             self.hass.services.async_call(
                 "media_player",
                 "play_media",
-                {
-                    "entity_id": self._media_player_entity_id,
-                    "media_content_id": tts_url,
-                    "media_content_type": "music",
-                    "announce": True,
-                },
+                play_data,
                 blocking=True,
             )
         )
+        if self._ducker is not None and not self._is_sonos:
+            call.add_done_callback(lambda _: self._ducker.reply_handed_over())
         quiet_since = None if music else await self._watch_until_quiet(call)
 
         if quiet_since is not None and not call.done():
@@ -689,7 +759,7 @@ class PipelineInterceptor:
             call_took = loop.time() - started
             length = await length_task if length_task is not None else None
             if length is not None:
-                await self._wait_out_sonos_clip(length, music)
+                await self._wait_out_sonos_clip(length, music, run_seq)
             elif call_took < _BLOCKED_THROUGH_S:
                 # The call only queued the audio: watch the player play it.
                 await self._wait_for_media_player_idle()
@@ -758,7 +828,9 @@ class PipelineInterceptor:
                 process.kill()
         return len(pcm) / (2 * _MEASURE_RATE)
 
-    async def _wait_out_sonos_clip(self, length: float, was_playing: bool) -> None:
+    async def _wait_out_sonos_clip(
+        self, length: float, was_playing: bool, run_seq: int
+    ) -> None:
         """Wait until a Sonos announcement of ``length`` seconds has ended.
 
         Sonos plays an announcement over whatever is on, and the player's
@@ -769,6 +841,8 @@ class PipelineInterceptor:
         _LOGGER.debug(
             "The reply on %s lasts %.1fs", self._media_player_entity_id, length
         )
+        if self._ducker is not None:
+            self._ducker.extend(self._duck_token(run_seq), length)
         await asyncio.sleep(length + _STABLE_IDLE_S)
         # Older speakers have no announcements; Home Assistant then plays the
         # reply as normal media, which the state does show.

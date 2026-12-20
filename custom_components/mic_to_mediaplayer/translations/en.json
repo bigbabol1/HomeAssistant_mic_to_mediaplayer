@@ -28,10 +28,12 @@
           "satellite_entity_id": "Assist Satellite (microphone source)",
           "media_player_entity_id": "Media Player (TTS output)",
           "pipeline_id": "Voice Assistant / Pipeline",
-          "output_format": "Audio format for the media player"
+          "output_format": "Audio format for the media player",
+          "ducking": "Lower the player while you talk"
         },
         "data_description": {
-          "output_format": "Auto converts only where needed: replies to a Sonos speaker become MP3, because Sonos announcements do not play FLAC. A converted reply is synthesized a second time, which a paid TTS service bills twice."
+          "output_format": "Auto converts only where needed: replies to a Sonos speaker become MP3, because Sonos announcements do not play FLAC. A converted reply is synthesized a second time, which a paid TTS service bills twice.",
+          "ducking": "Turns music or TV down by this much from the wake word until the reply, so your voice is easier to recognize. 0 % switches it off. Sonos stays down until the reply has ended; other players get their volume back just before it."
         }
       }
     }

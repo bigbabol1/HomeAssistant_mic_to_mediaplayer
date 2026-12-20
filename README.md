@@ -44,6 +44,7 @@ It attaches to the one satellite you select and changes nothing globally. Your p
 
 **💬 Keeps the conversation natural**
 - On players that report their state, the satellite is told when the speaker has finished, so the mic does not reopen over the reply.
+- Music or TV can be [turned down while you talk](#lower-the-player-while-you-talk), so you are understood better.
 - Follow-up questions keep listening on ESPHome satellites that offer a `start_follow_up` service.
 
 **🧩 Fits into automations**
@@ -104,6 +105,7 @@ Change these later under **Settings → Devices & services → Mic to MediaPlaye
 | **Media player** | The speaker that plays the replies. |
 | **Voice assistant** | The Assist pipeline to use. The default is your preferred pipeline. |
 | **Audio format** | The format sent to the media player. Only under **Configure**, see below. |
+| **Lower the player while you talk** | How far music or TV is turned down during a request. Off by default. Only under **Configure**, see below. |
 
 ### Audio format
 
@@ -118,6 +120,20 @@ Satellites ask for the format they can play themselves, often FLAC, and not ever
 When the format changes, the reply is synthesized a second time, as the satellite keeps its own audio. A paid text-to-speech service bills that reply twice. If this fails, the original format is played.
 
 A Music Assistant player is not treated as Sonos, because Music Assistant handles the format itself.
+
+### Lower the player while you talk
+
+Music or a film in the room makes you harder to understand. With this setting, the media player is turned down as soon as the satellite starts listening. At 70 %, a volume of 40 becomes 12. At 0 %, the default, nothing is changed.
+
+| Player | When the volume comes back |
+|--------|----------------------------|
+| **Sonos** | After the reply. The reply itself plays at the normal volume. If the assistant asks something back, the player stays down for your answer. |
+| **Every other player** | Just before the reply, because the reply uses the same volume. |
+
+- The volume also comes back after an error or a cancelled request, and at the latest when nothing has happened for a minute.
+- If you ask for a different volume meanwhile, that request counts.
+- Only a player that is playing, is not muted and reports its volume is turned down.
+- Older Sonos speakers without announcements play the reply at the lowered volume.
 
 ## Announce service
 
