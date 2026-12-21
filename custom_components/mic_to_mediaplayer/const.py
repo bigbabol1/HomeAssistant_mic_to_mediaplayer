@@ -7,6 +7,8 @@ CONF_SATELLITE_ENTITY = "satellite_entity_id"
 CONF_MEDIA_PLAYER = "media_player_entity_id"
 CONF_PIPELINE_ID = "pipeline_id"
 CONF_OUTPUT_FORMAT = "output_format"
+# By how many percent the player is turned down during a turn, 0 for not at all
+CONF_DUCKING = "ducking"
 
 # Audio format sent to the media player
 OUTPUT_FORMAT_AUTO = "auto"
