@@ -19,6 +19,7 @@ from .const import (
     CONF_MEDIA_PLAYER,
     CONF_OUTPUT_FORMAT,
     CONF_PIPELINE_ID,
+    CONF_REPLY_VOLUME,
     CONF_SATELLITE_ENTITY,
     DOMAIN,
     OUTPUT_FORMAT_AUTO,
@@ -107,6 +108,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         pipeline_id,
         output_format,
         ducking=settings.get(CONF_DUCKING, 0),
+        reply_volume=settings.get(CONF_REPLY_VOLUME, 0),
     )
     hass.data[DOMAIN][entry.entry_id] = interceptor
 

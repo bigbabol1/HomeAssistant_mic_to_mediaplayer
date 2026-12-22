@@ -106,6 +106,7 @@ Change these later under **Settings → Devices & services → Mic to MediaPlaye
 | **Voice assistant** | The Assist pipeline to use. The default is your preferred pipeline. |
 | **Audio format** | The format sent to the media player. Only under **Configure**, see below. |
 | **Lower the player while you talk** | How far music or TV is turned down during a request. Off by default. Only under **Configure**, see below. |
+| **Volume of replies** | How loud this satellite's replies are. Off by default. Only under **Configure**, see below. |
 
 ### Audio format
 
@@ -117,13 +118,13 @@ Satellites ask for the format they can play themselves, often FLAC, and not ever
 | **MP3** or **WAV** | Always this format |
 | **Original** | Always what the satellite requested |
 
-When the format changes, the reply is synthesized a second time, as the satellite keeps its own audio. A paid text-to-speech service bills that reply twice. If this fails, the original format is played.
+The reply is converted inside Home Assistant, from the audio the pipeline already made. It is not synthesized again, and the satellite keeps its own audio. If the conversion fails, the original format is played.
 
 A Music Assistant player is not treated as Sonos, because Music Assistant handles the format itself.
 
 ### Lower the player while you talk
 
-Music or a film in the room makes you harder to understand. With this setting, the media player is turned down as soon as the satellite starts listening. At 70 %, a volume of 40 becomes 12. At 0 %, the default, nothing is changed.
+Music or a film in the room makes you harder to understand. With this setting, the media player is turned down as soon as the satellite hears its wake word. At 70 %, a volume of 40 becomes 12. At 0 %, the default, nothing is changed.
 
 | Player | When the volume comes back |
 |--------|----------------------------|
@@ -133,7 +134,21 @@ Music or a film in the room makes you harder to understand. With this setting, t
 - The volume also comes back after an error or a cancelled request, and at the latest when nothing has happened for a minute.
 - If you ask for a different volume meanwhile, that request counts.
 - Only a player that is playing, is not muted and reports its volume is turned down.
+- If Home Assistant checks the wake word again and rejects it, the music dips for a moment.
 - Older Sonos speakers without announcements play the reply at the lowered volume.
+
+### Volume of replies
+
+Music at 50 is often too loud for a spoken answer. Set 22 % here and replies from this satellite play at 22, whatever the music is set to. At 0 %, the default, replies play at the player's own volume. It works with or without the setting above.
+
+| Player | How it works |
+|--------|--------------|
+| **Sonos** and **Music Assistant** | The volume is sent along with the reply. The music volume is not touched. |
+| **Every other player** | The volume is set just before the reply and put back when the reply has ended. |
+
+- Alexa devices do not use this setting.
+- Music Assistant keeps the volume within the announcement limits set for the player there.
+- Older Sonos speakers without announcements ignore it.
 
 ## Announce service
 

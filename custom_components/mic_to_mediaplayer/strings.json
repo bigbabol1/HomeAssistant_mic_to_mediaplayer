@@ -29,11 +29,13 @@
           "media_player_entity_id": "Media Player (TTS-Ausgabe)",
           "pipeline_id": "Sprachassistent / Pipeline",
           "output_format": "Audioformat für den Media Player",
-          "ducking": "Media Player beim Sprechen leiser stellen"
+          "ducking": "Media Player beim Sprechen leiser stellen",
+          "reply_volume": "Lautstärke der Antworten"
         },
         "data_description": {
-          "output_format": "Auto wandelt nur um, wo es nötig ist: Antworten an einen Sonos-Lautsprecher werden zu MP3, weil Sonos-Durchsagen kein FLAC abspielen. Eine umgewandelte Antwort wird ein zweites Mal synthetisiert, was ein kostenpflichtiger TTS-Dienst doppelt berechnet.",
-          "ducking": "Stellt Musik oder TV ab dem Wake Word um diesen Anteil leiser, damit deine Stimme besser erkannt wird. 0 % schaltet es aus. Sonos bleibt leise, bis die Antwort zu Ende ist; andere Player bekommen ihre Lautstärke kurz davor zurück."
+          "output_format": "Auto wandelt nur um, wo es nötig ist: Antworten an einen Sonos-Lautsprecher werden zu MP3, weil Sonos-Durchsagen kein FLAC abspielen. Umgewandelt wird in Home Assistant, die Antwort wird dafür nicht noch einmal synthetisiert.",
+          "ducking": "Stellt Musik oder TV ab dem Wake Word um diesen Anteil leiser, damit deine Stimme besser erkannt wird. 0 % schaltet es aus. Sonos bleibt leise, bis die Antwort zu Ende ist; andere Player bekommen ihre Lautstärke kurz davor zurück.",
+          "reply_volume": "Spielt Antworten dieses Satelliten mit dieser Lautstärke. Danach gilt wieder die vorherige. 0 % lässt die Lautstärke, wie sie ist. Gilt nicht für Alexa-Geräte."
         }
       }
     }

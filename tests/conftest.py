@@ -12,6 +12,8 @@ class PipelineEventType(enum.StrEnum):
     """The event types the interceptor handles."""
 
     RUN_START = "run-start"
+    WAKE_WORD_START = "wake_word-start"
+    WAKE_WORD_END = "wake_word-end"
     STT_START = "stt-start"
     STT_END = "stt-end"
     INTENT_END = "intent-end"
@@ -34,6 +36,7 @@ tts = _module("homeassistant.components.tts", ATTR_PREFERRED_FORMAT="preferred_f
 _module("homeassistant")
 ffmpeg = _module("homeassistant.components.ffmpeg")
 _module("homeassistant.components", ffmpeg=ffmpeg, tts=tts)
+_module("homeassistant.components.http", HomeAssistantView=object)
 _module(
     "homeassistant.components.assist_pipeline",
     PipelineEvent=object,

@@ -21,6 +21,8 @@ def short_times(monkeypatch):
     monkeypatch.setattr(module, "_RETRY_AFTER_S", (0.01, 0.01))
     monkeypatch.setattr(module, "_CALL_LIMIT_S", 0.2)
     monkeypatch.setattr(interceptor_module, "_FOLLOW_UP_S", 0.1)
+    monkeypatch.setattr(interceptor_module, "_WAKE_WORD_STAGE_S", 0.02)
+    monkeypatch.setattr(interceptor_module, "_LATE_START_S", 0.1)
 
 
 class Player:
@@ -279,7 +281,7 @@ def test_no_lowering_while_a_reply_uses_its_own_volume(monkeypatch):
         await settle()
         assert player.calls == []
         player.set(volume=0.4)
-        ducker.reply_handed_over()
+        ducker.reply_over("turn")
         await settle()
         assert player.volume == 0.12
         ducker.release("next")
@@ -293,12 +295,16 @@ def test_no_lowering_while_a_reply_uses_its_own_volume(monkeypatch):
 # -- Whole turns --
 
 
-def satellite(player, sonos=False, ducking=70, length=0.1):
+def satellite(player, platform="cast", ducking=70, length=0.1, reply_volume=0):
     ic = PipelineInterceptor(
-        player.hass, "assist_satellite.a", PLAYER, ducking=ducking
+        player.hass,
+        "assist_satellite.a",
+        PLAYER,
+        ducking=ducking,
+        reply_volume=reply_volume,
     )
-    ic._is_sonos = sonos
-    ic._url_in_output_format = lambda url, _: url
+    ic._is_sonos = platform == "sonos"
+    ic._is_music_assistant = platform == "music_assistant"
     ic._reply_length = AsyncMock(return_value=length)
     ic._signal_tts_finished = MagicMock()
     ic._persistent_switch_on = MagicMock(return_value=False)
@@ -337,7 +343,7 @@ def test_sonos_stays_down_until_the_reply_has_ended(monkeypatch):
     player = Player(monkeypatch)
 
     async def run():
-        ic = satellite(player, sonos=True)
+        ic = satellite(player, platform="sonos")
         send(ic, *LISTEN)
         await settle()
         send(ic, *ANSWER)
@@ -376,7 +382,7 @@ def test_sonos_stays_down_into_the_follow_up(monkeypatch):
     player = Player(monkeypatch)
 
     async def run():
-        ic = satellite(player, sonos=True, length=0.02)
+        ic = satellite(player, platform="sonos", length=0.02)
         send(ic, *LISTEN)
         await settle()
         send(ic, *ANSWER, continue_conversation=True)
@@ -398,12 +404,12 @@ def test_follow_up_that_never_comes(monkeypatch):
     player = Player(monkeypatch)
 
     async def run():
-        ic = satellite(player, sonos=True, length=0.02)
+        ic = satellite(player, platform="sonos", length=0.02)
         send(ic, *LISTEN)
         await settle()
         send(ic, *ANSWER, continue_conversation=True)
         # A wake word stage opens the next run at once and then just waits.
-        send(ic, Type.RUN_START)
+        send(ic, Type.RUN_START, Type.WAKE_WORD_START)
         await settle(0.2)
 
     asyncio.run(run())
@@ -452,3 +458,280 @@ def test_switched_off_changes_nothing(monkeypatch):
     asyncio.run(run())
 
     assert [call[0] for call in player.calls] == ["play_media"]
+
+
+# -- From the wake word on --
+
+
+def test_down_while_the_wake_word_is_verified(monkeypatch):
+    player = Player(monkeypatch)
+
+    async def run():
+        ic = satellite(player)
+        send(ic, Type.RUN_START)
+        await settle(0.06)
+        assert player.volume == 0.12
+        send(ic, Type.WAKE_WORD_END, Type.STT_START)
+        await settle()
+        send(ic, *ANSWER)
+        await settle(0.2)
+
+    asyncio.run(run())
+
+    assert [c for c in player.calls if isinstance(c, float)] == [0.12, 0.4]
+
+
+def test_refused_wake_word_gives_the_volume_back(monkeypatch):
+    player = Player(monkeypatch)
+
+    async def run():
+        ic = satellite(player)
+        send(ic, Type.RUN_START)
+        await settle(0.06)
+        send(ic, Type.RUN_END)
+        await settle()
+
+    asyncio.run(run())
+
+    assert player.calls == [0.12, 0.4]
+
+
+def test_run_that_ends_at_once_changes_nothing(monkeypatch):
+    player = Player(monkeypatch)
+
+    async def run():
+        ic = satellite(player)
+        send(ic, Type.RUN_START, Type.RUN_END)
+        await settle(0.06)
+        send(ic, Type.RUN_START)
+        await ic.async_stop()
+        await settle(0.06)
+
+    asyncio.run(run())
+
+    assert player.calls == []
+
+
+def test_wake_word_found_by_home_assistant(monkeypatch):
+    """Its run is open all the time, and must not keep the player down."""
+    player = Player(monkeypatch)
+
+    async def run():
+        ic = satellite(player)
+        # Even if the stage is announced late, and at once from then on.
+        send(ic, Type.RUN_START)
+        await settle(0.06)
+        send(ic, Type.WAKE_WORD_START)
+        await settle()
+        assert player.calls == [0.12, 0.4]
+        send(ic, Type.WAKE_WORD_END, Type.STT_START)
+        await settle()
+        assert player.volume == 0.12
+        send(ic, Type.RUN_END, Type.RUN_START)
+        await settle(0.06)
+        assert player.calls == [0.12, 0.4, 0.12, 0.4]
+        # The satellite now finds the wake word itself.
+        send(ic, Type.STT_START, Type.RUN_END, Type.RUN_START)
+        await settle(0.06)
+        assert player.volume == 0.12
+        send(ic, Type.RUN_END)
+        await settle()
+
+    asyncio.run(run())
+
+    assert player.volume == 0.4
+
+
+# -- A volume for replies --
+
+
+@pytest.mark.parametrize("ducking", [0, 70])
+@pytest.mark.parametrize(
+    ("platform", "extra"),
+    [("sonos", {"volume": 22}), ("music_assistant", {"announce_volume": 22})],
+)
+def test_player_that_takes_the_volume_with_the_reply(
+    monkeypatch, platform, extra, ducking
+):
+    player = Player(monkeypatch)
+    monkeypatch.setattr(interceptor_module, "_STABLE_IDLE_S", 0.05)
+
+    async def run():
+        ic = satellite(player, platform, ducking=ducking, reply_volume=22)
+        send(ic, *LISTEN)
+        await settle()
+        send(ic, *ANSWER)
+        await settle(0.3)
+
+    asyncio.run(run())
+
+    assert reply_call(player)["extra"] == extra
+    assert 0.22 not in player.calls
+    assert player.volume == 0.4
+
+
+@pytest.mark.parametrize(
+    ("ducking", "calls"), [(0, [0.22, 0.4]), (70, [0.12, 0.22, 0.4])]
+)
+def test_other_player_is_set_for_the_reply(monkeypatch, ducking, calls):
+    player = Player(monkeypatch)
+    during = []
+
+    async def run():
+        ic = satellite(player, ducking=ducking, reply_volume=22, length=0.1)
+        ic._wait_for_media_player_idle = lambda: asyncio.sleep(0.15)
+        send(ic, *LISTEN)
+        await settle(0.05)
+        send(ic, *ANSWER)
+        await settle(0.1)
+        during.append(player.volume)
+        await settle(0.2)
+
+    asyncio.run(run())
+
+    assert "extra" not in reply_call(player)
+    assert during == [0.22]
+    assert [c for c in player.calls if isinstance(c, float)] == calls
+
+
+@pytest.mark.parametrize(
+    ("watched", "low_until"),
+    # Missed a late start, or music goes on afterwards and hides the end.
+    [(0.0, 0.2), (5.0, 0.3)],
+)
+def test_reply_volume_lasts_as_long_as_the_reply(monkeypatch, watched, low_until):
+    player = Player(monkeypatch)
+
+    async def run():
+        ic = satellite(player, ducking=0, reply_volume=22, length=0.2)
+        ic._wait_for_media_player_idle = lambda: asyncio.sleep(watched)
+        send(ic, *LISTEN, *ANSWER)
+        await settle(low_until - 0.05)
+        assert player.volume == 0.22
+        await settle(0.12)
+        assert player.volume == 0.4
+
+    asyncio.run(run())
+
+
+def test_failed_play_call_still_undoes_the_reply_volume(monkeypatch):
+    player = Player(monkeypatch)
+    call = player.hass.services.async_call
+
+    async def failing(domain, service, data, blocking=False):
+        await call(domain, service, data)
+        if service == "play_media":
+            raise RuntimeError("no")
+
+    player.hass.services.async_call = failing
+
+    async def run():
+        ic = satellite(player, reply_volume=22)
+        send(ic, *LISTEN)
+        await settle()
+        send(ic, *ANSWER)
+        await settle(0.3)
+
+    asyncio.run(run())
+
+    assert player.volume == 0.4
+
+
+def test_unload_during_the_reply_undoes_its_volume(monkeypatch):
+    player = Player(monkeypatch)
+
+    async def run():
+        ic = satellite(player, ducking=0, reply_volume=22, length=0.5)
+        ic._wait_for_media_player_idle = lambda: asyncio.sleep(1)
+        send(ic, *LISTEN, *ANSWER)
+        await settle(0.05)
+        assert player.volume == 0.22
+        await ic.async_stop()
+        assert player.volume == 0.4
+
+    asyncio.run(run())
+
+
+def off_player(monkeypatch, volume):
+    """A Cast speaker is off when silent; only its entity knows the volume."""
+    player = Player(monkeypatch, volume=None, state="off")
+    entity = SimpleNamespace(volume_level=volume)
+    player.hass.data["media_player"] = SimpleNamespace(get_entity=lambda _: entity)
+    call = player.call
+
+    async def with_entity(domain, service, data, blocking=False):
+        if service == "volume_set":
+            player.calls.append(data["volume_level"])
+            entity.volume_level = data["volume_level"]
+        else:
+            await call(domain, service, data)
+
+    player.hass.services.async_call = with_entity
+    return player, entity
+
+
+def test_reply_volume_on_a_speaker_that_is_off(monkeypatch):
+    player, entity = off_player(monkeypatch, 0.4)
+
+    async def run():
+        ic = satellite(player, reply_volume=22)
+        send(ic, *LISTEN)
+        await settle()
+        send(ic, *ANSWER)
+        await settle(0.05)
+        assert entity.volume_level == 0.22
+        await settle(0.3)
+
+    asyncio.run(run())
+
+    assert [c for c in player.calls if isinstance(c, float)] == [0.22, 0.4]
+
+
+def test_speaker_with_unknown_volume_keeps_it(monkeypatch):
+    player, _ = off_player(monkeypatch, None)
+
+    async def run():
+        ic = satellite(player, reply_volume=22)
+        send(ic, *LISTEN, *ANSWER)
+        await settle(0.3)
+
+    asyncio.run(run())
+
+    assert [call[0] for call in player.calls] == ["play_media"]
+
+
+def test_volume_asked_for_before_the_reply_stays(monkeypatch):
+    player = Player(monkeypatch)
+
+    async def run():
+        ic = satellite(player, reply_volume=22)
+        send(ic, *LISTEN)
+        await settle(0.06)
+        send(ic, Type.STT_END)
+        player.set(volume=0.22)  # "a bit louder", from the lowered 0.12
+        send(ic, Type.INTENT_END, Type.TTS_END, Type.RUN_END)
+        await settle(0.4)
+
+    asyncio.run(run())
+
+    assert player.volume == 0.5
+
+
+def test_next_turn_right_after_a_reply_with_its_own_volume(monkeypatch):
+    player = Player(monkeypatch)
+
+    async def run():
+        ducker = Ducker(player.hass, PLAYER)
+        await ducker.async_make_way("reply", 0.22)
+        ducker.hold("next", 0.7)
+        await settle()
+        assert player.volume == 0.22
+        ducker.reply_over("reply")
+        await settle()
+        assert player.volume == 0.12
+        ducker.release("next")
+        await settle()
+
+    asyncio.run(run())
+
+    assert player.calls == [0.22, 0.12, 0.4]

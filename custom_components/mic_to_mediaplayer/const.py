@@ -9,6 +9,8 @@ CONF_PIPELINE_ID = "pipeline_id"
 CONF_OUTPUT_FORMAT = "output_format"
 # By how many percent the player is turned down during a turn, 0 for not at all
 CONF_DUCKING = "ducking"
+# The volume of replies in percent, 0 for the one the player has
+CONF_REPLY_VOLUME = "reply_volume"
 
 # Audio format sent to the media player
 OUTPUT_FORMAT_AUTO = "auto"
