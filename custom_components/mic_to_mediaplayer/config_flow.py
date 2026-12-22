@@ -17,6 +17,7 @@ from .const import (
     CONF_MEDIA_PLAYER,
     CONF_OUTPUT_FORMAT,
     CONF_PIPELINE_ID,
+    CONF_REPLY_VOLUME,
     CONF_SATELLITE_ENTITY,
     DOMAIN,
     OUTPUT_FORMAT_AUTO,
@@ -174,6 +175,17 @@ class MicToMediaPlayerOptionsFlow(OptionsFlow):
                         min=0,
                         max=90,
                         step=5,
+                        unit_of_measurement="%",
+                        mode=selector.NumberSelectorMode.SLIDER,
+                    )
+                ),
+                vol.Optional(
+                    CONF_REPLY_VOLUME, default=current.get(CONF_REPLY_VOLUME, 0)
+                ): selector.NumberSelector(
+                    selector.NumberSelectorConfig(
+                        min=0,
+                        max=100,
+                        step=1,
                         unit_of_measurement="%",
                         mode=selector.NumberSelectorMode.SLIDER,
                     )

@@ -29,11 +29,13 @@
           "media_player_entity_id": "Media Player (TTS output)",
           "pipeline_id": "Voice Assistant / Pipeline",
           "output_format": "Audio format for the media player",
-          "ducking": "Lower the player while you talk"
+          "ducking": "Lower the player while you talk",
+          "reply_volume": "Volume of replies"
         },
         "data_description": {
-          "output_format": "Auto converts only where needed: replies to a Sonos speaker become MP3, because Sonos announcements do not play FLAC. A converted reply is synthesized a second time, which a paid TTS service bills twice.",
-          "ducking": "Turns music or TV down by this much from the wake word until the reply, so your voice is easier to recognize. 0 % switches it off. Sonos stays down until the reply has ended; other players get their volume back just before it."
+          "output_format": "Auto converts only where needed: replies to a Sonos speaker become MP3, because Sonos announcements do not play FLAC. The conversion happens in Home Assistant, so the reply is not synthesized again.",
+          "ducking": "Turns music or TV down by this much from the wake word until the reply, so your voice is easier to recognize. 0 % switches it off. Sonos stays down until the reply has ended; other players get their volume back just before it.",
+          "reply_volume": "Plays the replies of this satellite at this volume. Afterwards the previous volume is back. 0 % leaves the volume as it is. Not used for Alexa devices."
         }
       }
     }

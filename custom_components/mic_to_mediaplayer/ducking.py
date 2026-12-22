@@ -2,8 +2,9 @@
 
 Music or a film in the room makes speech hard to recognize, so the player is
 turned down from the wake word on and turned back up when the turn is over.
-The part that matters is the way back: a speaker left quiet is worse than one
-that was never turned down.
+A reply can have a volume of its own, which is undone in the same way. The part
+that matters is the way back: a speaker left quiet is worse than one that was
+never turned down.
 """
 
 from __future__ import annotations
@@ -40,6 +41,8 @@ _CALL_LIMIT_S = 10.0
 _RETRY_AFTER_S = (1.0, 5.0, 30.0)
 # How long a reply waits for the volume to be back.
 _MAKE_WAY_LIMIT_S = 2.0
+# What the volume is wanted for, other than a level for a reply.
+_TALK = "talk"
 
 
 @callback
@@ -71,11 +74,15 @@ class Ducker:
         # Who needs the player quiet, and when that claim runs out.
         self._holds: dict[Hashable, asyncio.TimerHandle] = {}
         self._reduction = 0.0
-        # Replies being handed to the player, which wants its normal volume.
-        self._replies = 0
-        # The volume to go back to; None while the player is not turned down.
+        # Replies being played, with the volume each should have. None is the
+        # player's normal one.
+        self._replies: dict[Hashable, float | None] = {}
+        # What the volume was changed for: _TALK, the level of a reply, or
+        # None while it is left alone.
+        self._changed_for: str | float | None = None
+        # The volume to go back to; None while it is left alone.
         self._original: float | None = None
-        # What the player reports as its volume while turned down.
+        # What the player reports as its volume after our change.
         self._lowered = 0.0
         self._lowered_seen = False
         self._settled_at: float | None = None
@@ -115,33 +122,38 @@ class Ducker:
         self._holds.pop(token).cancel()
         self._update()
 
-    async def async_make_way(self, token: Hashable) -> None:
-        """Bring the volume back for a reply, until ``reply_handed_over``."""
-        self._replies += 1
+    async def async_make_way(self, token: Hashable, level: float | None = None) -> None:
+        """Set the volume for a reply, until ``reply_over``.
+
+        Without a ``level`` that is the player's normal volume.
+        """
+        self._replies[token] = level
         self.release(token)
         self._update()
         await self._async_settle(_MAKE_WAY_LIMIT_S)
 
     @callback
-    def reply_handed_over(self) -> None:
-        """Note that the player is done with the call that played a reply.
+    def reply_over(self, token: Hashable) -> None:
+        """Note that a reply no longer needs its volume.
 
-        Until then its volume may be the one it uses for announcements, which
-        must not be mistaken for the normal one.
+        Until then it may also be the one the player uses for announcements,
+        which must not be mistaken for the normal one.
         """
-        self._replies -= 1
-        self._update()
+        if token in self._replies:
+            del self._replies[token]
+            self._update()
 
     async def async_release_all(self, tokens: Any = None) -> None:
-        """Drop the given holds, or all, and wait for the volume."""
-        for token in list(self._holds) if tokens is None else list(tokens):
+        """Drop the given claims, or all, and wait for the volume."""
+        for token in self.claims if tokens is None else list(tokens):
             self.release(token)
+            self.reply_over(token)
         await self._async_settle(_CALL_LIMIT_S)
 
     @property
-    def holds(self) -> list[Hashable]:
-        """Return the current holds."""
-        return list(self._holds)
+    def claims(self) -> list[Hashable]:
+        """Return who holds the player down or plays a reply."""
+        return [*self._holds, *self._replies]
 
     @property
     def reply_volume(self) -> float | None:
@@ -158,62 +170,94 @@ class Ducker:
             seconds, self.release, token
         )
 
-    def _wanted(self) -> bool:
-        return bool(self._holds) and not self._replies
+    def _wanted(self) -> str | float | None:
+        """Return what the volume should be changed for now, None for nothing."""
+        for level in reversed(self._replies.values()):
+            if level is not None:
+                return level
+        return _TALK if self._holds and not self._replies else None
 
     @callback
     def _update(self) -> None:
         """Start working towards the wanted volume, one call at a time."""
-        if self._wanted() == (self._original is not None):
+        if self._wanted() == self._changed_for:
             return
         if self._task is None or self._task.done():
             self._task = self.hass.async_create_task(self._async_apply())
 
     async def _async_apply(self) -> None:
-        while (lower := self._wanted()) != (self._original is not None):
-            if not await (self._async_lower() if lower else self._async_restore()):
+        while (wanted := self._wanted()) != self._changed_for:
+            if not await (
+                self._async_restore() if wanted is None else self._async_change(wanted)
+            ):
                 return
 
     async def _async_settle(self, limit: float) -> None:
         if self._task is not None and not self._task.done():
             await asyncio.wait({self._task}, timeout=limit)
 
-    async def _async_lower(self) -> bool:
-        """Turn the player down. Return False if there is nothing to do."""
-        state = self.hass.states.get(self._entity_id)
-        volume = _volume(state)
-        if (
-            not volume
-            or state.state in _SILENT_STATES
-            or state.attributes.get("is_volume_muted")
-            or not state.attributes.get("supported_features", 0) & _FEATURE_VOLUME_SET
-        ):
-            return False
-        target = round(volume * (1 - self._reduction), 2)
-        if _close(volume, target):
-            return False
+    def _volume_now(self, off_too: bool) -> float | None:
+        """Return the volume, None if unknown.
 
+        A Cast speaker counts as off whenever it is silent, and the state then
+        lacks the volume. The entity still knows it.
+        """
+        state = self.hass.states.get(self._entity_id)
+        if not off_too or state is None or state.state != "off":
+            return _volume(state)
+        try:
+            entity = self.hass.data["media_player"].get_entity(self._entity_id)
+            volume = entity.volume_level
+        except Exception:  # noqa: BLE001
+            return None
+        return volume if isinstance(volume, (int, float)) else None
+
+    async def _async_change(self, wanted: str | float) -> bool:
+        """Set the volume wanted now. Return False if there is nothing to do."""
+        state = self.hass.states.get(self._entity_id)
+        now = self._volume_now(off_too=wanted != _TALK)
+        # From one change to the next, a volume set by the user in between is
+        # what counts from here on.
+        volume = now if self._original is None else self._volume_to_restore() or now
+        possible = (
+            volume
+            and state is not None
+            and not state.attributes.get("is_volume_muted")
+            and state.attributes.get("supported_features", 0) & _FEATURE_VOLUME_SET
+        )
+        if possible and wanted == _TALK:
+            target = round(volume * (1 - self._reduction), 2)
+            possible = state.state not in _SILENT_STATES
+        else:
+            target = wanted
+        if not possible or _close(volume, target):
+            return self._original is not None and await self._async_restore()
+
+        if self._original is None:
+            self._unsub_state = async_track_state_change_event(
+                self.hass, [self._entity_id], self._on_state_change
+            )
         self._original = volume
+        self._changed_for = wanted
         self._heard = ""
         self._lowered = target
         self._lowered_seen = False
         self._settled_at = None
-        self._unsub_state = async_track_state_change_event(
-            self.hass, [self._entity_id], self._on_state_change
-        )
-        _LOGGER.debug("Lowering %s from %s to %s", self._entity_id, volume, target)
+        _LOGGER.debug("Setting %s from %s to %s", self._entity_id, volume, target)
         try:
             await self._async_set_volume(target)
         except Exception as err:  # noqa: BLE001
             # It may have arrived all the same, so it is still undone later.
-            _LOGGER.warning("Could not lower %s: %r", self._entity_id, err)
+            _LOGGER.warning(
+                "Could not set the volume of %s: %r", self._entity_id, err
+            )
         self._settled_at = asyncio.get_running_loop().time() + _SETTLE_S
         return True
 
     async def _async_restore(self) -> bool:
-        """Turn the player back up. Return False if it has to wait."""
+        """Undo the change. Return False if that has to wait."""
         for pause in (*_RETRY_AFTER_S, None):
-            if _volume(self.hass.states.get(self._entity_id)) is None:
+            if self._volume_now(self._off_is_no_obstacle) is None:
                 # Switched off or gone: _on_state_change continues from here.
                 _LOGGER.debug("Restoring %s once it is back", self._entity_id)
                 return False
@@ -235,12 +279,22 @@ class Ducker:
                     )
                     break
             await asyncio.sleep(pause)
-            if self._wanted():
+            if self._wanted() is not None:
                 return True
+        self._changed_for = None
         self._original = None
         self._unsub_state()
         self._unsub_state = None
         return True
+
+    @property
+    def _off_is_no_obstacle(self) -> bool:
+        """Return if a volume set for a reply can be undone on a player that is off.
+
+        It played the reply, so it still takes orders. A TV that went off while
+        someone was talking does not.
+        """
+        return self._changed_for not in (None, _TALK)
 
     def _volume_to_restore(self) -> float | None:
         """Return the volume to go back to, or None to keep the present one.
@@ -251,7 +305,7 @@ class Ducker:
         the original one.
         """
         original = self._original
-        now = _volume(self.hass.states.get(self._entity_id))
+        now = self._volume_now(self._off_is_no_obstacle)
         if now is None or _close(now, self._lowered) or _close(now, original):
             return original
         step = now - self._lowered
